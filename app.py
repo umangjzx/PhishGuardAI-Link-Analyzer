@@ -1,3 +1,10 @@
+import os
+
+try:
+    from dotenv import load_dotenv
+    load_dotenv()
+except ImportError:
+    pass
 import requests
 import whois
 import re
@@ -11,7 +18,8 @@ from flask import Flask, request, jsonify
 app = Flask(__name__)
 CORS(app)
 
-GOOGLE_SAFE_BROWSING_API_KEY = "AIzaSyAJfB3obk9skPUodobr6JR5Kn4NpJQ5_VM"
+GOOGLE_SAFE_BROWSING_API_KEY = os.environ.get("GOOGLE_SAFE_BROWSING_API_KEY", "")
+VIRUSTOTAL_API_KEY = os.environ.get("VIRUSTOTAL_API_KEY", "")
 
 # List of well-known domains to whitelist
 WHITELISTED_DOMAINS = {"google.com", "amazon.com", "wikipedia.org", "microsoft.com", "apple.com"}
@@ -49,7 +57,7 @@ def check_domain_reputation(domain):
     if domain in WHITELISTED_DOMAINS:
         return True
     try:
-        headers = {"x-apikey": "e4aaefad292fc259db711d283b27275d0796e744d6c166140489f34080a7a8d6"}
+        headers = {"x-apikey": VIRUSTOTAL_API_KEY}
         response = requests.get(f"https://www.virustotal.com/api/v3/domains/{domain}", headers=headers)
         if response.status_code == 200:
             data = response.json()

@@ -8,3 +8,4 @@ python-whois
 joblib
 numpy
 scikit-learn
+python-dotenv
