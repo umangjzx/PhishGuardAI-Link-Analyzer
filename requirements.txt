@@ -1,11 +1,6 @@
-Flask
-Flask-Cors
-requests
-beautifulsoup4
-selenium
-webdriver-manager
-python-whois
-joblib
-numpy
-scikit-learn
-python-dotenv
+fastapi>=0.115
+uvicorn[standard]>=0.30
+requests>=2.31
+beautifulsoup4>=4.12
+tldextract>=5.1
+python-dotenv>=1.0
