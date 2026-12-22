@@ -1,13 +1,20 @@
 {
   "manifest_version": 3,
-  "name": "Link Analyzer",
-  "version": "1.1",
-  "description": "Intercepts and analyzes links before opening them.",
+  "name": "PhishGuard Link Analyzer",
+  "version": "1.2",
+  "description": "Checks the pages you open and links you click against your local PhishGuard API.",
   "background": {
     "service_worker": "background.js"
   },
-  "permissions": ["notifications", "tabs", "webNavigation"],
-  "host_permissions": ["<all_urls>"],
+  "permissions": ["storage", "webNavigation"],
+  "host_permissions": ["http://127.0.0.1/*", "http://localhost/*"],
+  "content_scripts": [
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "js": ["content.js"],
+      "run_at": "document_start"
+    }
+  ],
   "icons": {
     "48": "icon48.png"
   },

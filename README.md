@@ -1,6 +1,6 @@
 # PhishGuard: AI link analyzer
 
-A FastAPI analysis service plus a Manifest V3 browser extension prototype that sends each top-level navigation URL to it (the extension is only partly wired; see *Current status / known gaps*). Every verdict is backed by
+A FastAPI analysis service plus a Manifest V3 browser extension prototype that sends each top-level navigation URL and each clicked link to it. Every verdict is backed by
 visible evidence (not a black box), and an optional **AI investigator** decides which checks to run and explains the result in plain language.
 
 ## How it works
@@ -27,7 +27,9 @@ A Manifest V3 browser extension sends each navigated URL to a local FastAPI serv
 ```mermaid
 flowchart LR
     subgraph extsg["Browser extension"]
-        Bg["background.js: webNavigation and tabs listeners"]
+        Cs["content.js: link clicks, warning banner"]
+        Bg["background.js: onMessage and webNavigation listeners"]
+        Pop["popup: last verdict, API URL"]
         Blocked["blocked_page.html"]
     end
     subgraph apisg["FastAPI service: app.py"]
@@ -48,8 +50,10 @@ flowchart LR
     RDAP["rdap.org"]
     Web["Target page (public addresses only)"]
 
-    Bg -->|"POST url"| Analyze
-    Bg -->|"unsafe: open warning page, close tab"| Blocked
+    Cs -->|"analyzeLink message"| Bg
+    Bg -->|"POST url to configured local API"| Analyze
+    Bg -->|"lastVerdict in chrome.storage"| Pop
+    Bg -->|"dangerous: redirect tab"| Blocked
     Analyze --> Inv
     Inv -->|"no LLM or LLM error"| Rules
     Inv -->|"LLM picks tools"| LLM
@@ -71,7 +75,7 @@ flowchart LR
     Score -->|"safe, suspicious or dangerous"| Analyze
 ```
 
-- **Extension**: `manifest.json`, `background.js` (on `webNavigation.onCommitted` for top-level frames and `tabs.onUpdated` URL changes, posts the URL to `http://localhost:5000/analyze`; when `safe` is false it opens `blocked_page.html` and closes the original tab after about 2 s. The navigation has already started by then, so this is not a pre-navigation block), `popup.html`
+- **Extension**: `manifest.json` (MV3; permissions `storage`, `webNavigation`; host access only to `127.0.0.1`/`localhost`), `background.js` (checks top-level navigations and `analyzeLink` messages from `content.js`; POSTs only the URL, and only http/https URLs, to `<API URL>/analyze`; stores the last verdict, sets a badge, and sends `dangerous` pages to `blocked_page.html`. The navigation has already started by then, so this is not a pre-navigation block), `content.js` (checks clicked links and shows a warning banner; never blocks the click), `popup.html`/`popup.js` (last verdict and API URL setting, default `http://127.0.0.1:5000`, local addresses only). If the API cannot be reached or replies with something unexpected, the state is "could not check" (badge `?`), never "safe"; the extension fails open, i.e. it does not block.
 - **API**: `app.py` (`/analyze`, `/health`, CORS limited to extensions and localhost)
 - **Orchestration**: `phishguard/agent.py` (`Investigator`, LLM tool-calling loop with rules fallback) and `phishguard/analyzer.py` (tool registry, `score`, `analyze`)
 - **Checks**: `phishguard/features.py` (lexical heuristics), `phishguard/intel.py` (reputation feeds, RDAP domain age, page inspection), `phishguard/net.py` (public-address-only fetching)
@@ -79,15 +83,22 @@ flowchart LR
 
 ## Current status / known gaps
 
-The API service is the mature part; the extension is a thin prototype. Verified in the code today:
+The extension is wired end to end: `content.js` is registered as a content script, `background.js` has the `onMessage` listener, the popup shows the last verdict and lets you set the API URL, and the stale `rules.json` and "Flask" comments are gone.
 
-- `content.js` sends an `analyzeLink` message via `chrome.runtime.sendMessage`, but `background.js` has no `chrome.runtime.onMessage` listener, and `manifest.json` has no `content_scripts` entry, so `content.js` is never injected. Link-click interception does not happen.
-- What actually runs is `background.js`: it listens to `webNavigation.onCommitted` (top frame) and `tabs.onUpdated`, so it analyzes navigations as they happen rather than intercepting links beforehand. Both listeners can fire for the same URL, so a page may be analyzed twice.
-- `rules.json` (a redirect to `http://localhost:5000/analyze?url={url}`) is not referenced by `manifest.json` and is inactive. The manifest also lacks the `declarativeNetRequest` permission.
-- `scam_detector.pkl` and `tfidf_vectorizer.pkl` are not loaded by any code (see Changelog).
-- Comments in `background.js` still say "Flask backend"; the backend is FastAPI.
-- `popup.html` is a static placeholder with no controls or results.
-- The extension hardcodes `http://localhost:5000`, so the service must be running locally; if it is unreachable the extension shows an error notification and does not block.
+- **Not verified in a real browser.** The background logic is covered by Node tests with a mocked `chrome` and `fetch` (`node --test extension_tests/`), and the API by `pytest`. The extension itself has not been loaded in Chrome yet; use the checklist below.
+- Detection happens as navigation commits (a dangerous page is then redirected to the warning page), not before the request is made.
+- The API URL is limited to `http://127.0.0.1:<port>` or `http://localhost:<port>`; a remote API would need new `host_permissions`.
+- `scam_detector.pkl` and `tfidf_vectorizer.pkl` are unused by any code (see Changelog) and are kept only for reference.
+
+### Manual test checklist
+
+1. `python app.py`; check `http://127.0.0.1:5000/health`.
+2. `chrome://extensions` -> Developer mode -> Load unpacked -> this folder; confirm no manifest errors.
+3. Open a normal site: badge shows `OK`; popup shows "Safe" and the URL.
+4. Open `http://paypal.com.secure-login.xyz/verify` (or a known phishing test URL): the tab is replaced by the warning page, badge/popup show "Dangerous".
+5. On a page with links, click one: a banner appears for suspicious/dangerous links.
+6. Stop the API and navigate: badge `?` and popup "Could not check"; the page still loads.
+7. Set a different port in the popup, restart the API on it, repeat step 3. Try `http://example.com:5000` and confirm it is rejected.
 
 ## Run
 

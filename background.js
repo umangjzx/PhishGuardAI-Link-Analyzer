@@ -1,80 +1,136 @@
-// Function to analyze a URL
-function analyzeURL(url, tabId) {
-  if (!url || !url.startsWith("http")) return; // Ignore invalid URLs
+// PhishGuard service worker. Sends ONLY the URL being checked to the configured
+// local PhishGuard API (POST <apiBase>/analyze) and records the result.
+// States: safe | suspicious | dangerous | error ("could not check"; never treated as safe).
 
-  console.log(`🔍 Analyzing URL: ${url}`);
+const DEFAULT_API_BASE = "http://127.0.0.1:5000";
+const LOCAL_HOSTS = ["127.0.0.1", "localhost"];
+const FETCH_TIMEOUT_MS = 20000;
 
-  // Show notification that the link is being analyzed
-  chrome.notifications.create({
-    type: "basic",
-    iconUrl: "icon48.png",
-    title: "🔍 Link Analyzer",
-    message: `Analyzing: ${url}`,
-  });
-
-  // Send the URL to Flask backend
-  fetch(`http://localhost:5000/analyze`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ url: url }),
-  })
-    .then((response) => response.json())
-    .then((data) => {
-      console.log("🔹 Received Analysis:", data);
-
-      if (typeof data.safe === "undefined") {
-        console.error("❌ Invalid API response: Missing 'safe'");
-        return;
-      }
-
-      if (!data.safe) {
-        // If unsafe, block the site
-        chrome.notifications.create({
-          type: "basic",
-          iconUrl: "icon48.png",
-          title: "⚠️ Unsafe Website",
-          message: `Blocked: ${url}`,
-        });
-
-        // Redirect to a warning page by opening a new tab
-        chrome.tabs.create({ url: "blocked_page.html" });
-
-        // Close the original unsafe tab after a short delay
-        // Close the original unsafe tab safely
-        setTimeout(() => {
-          chrome.tabs.get(tabId, (tab) => {
-            if (chrome.runtime.lastError) {
-              console.warn(`Tab ${tabId} does not exist or is already closed.`);
-              return;
-            }
-            chrome.tabs.remove(tabId);
-          });
-        }, 2000);
-      } else {
-        console.log("✅ Safe to proceed.");
-      }
-    })
-    .catch((error) => {
-      console.error("❌ Error:", error);
-      chrome.notifications.create({
-        type: "basic",
-        iconUrl: "icon48.png",
-        title: "Error ❌",
-        message: `Could not analyze: ${url}`,
-      });
-    });
+// Only http(s) URLs are ever sent to the API.
+function isCheckableUrl(url) {
+  try {
+    const u = new URL(url);
+    return u.protocol === "http:" || u.protocol === "https:";
+  } catch (e) {
+    return false;
+  }
 }
 
-// 🔹 Capture all navigations (including bookmarks, notepad, etc.)
-chrome.webNavigation.onCommitted.addListener((details) => {
-  if (details.frameId === 0) {
-    analyzeURL(details.url, details.tabId);
+// The API must be a local http address (matches the manifest host_permissions).
+function normalizeApiBase(value) {
+  try {
+    const u = new URL(String(value).trim());
+    if (u.protocol !== "http:" || !LOCAL_HOSTS.includes(u.hostname)) return null;
+    return u.origin;
+  } catch (e) {
+    return null;
   }
-});
+}
 
-// 🔹 Capture when the tab URL changes (important for some external links)
-chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
-  if (changeInfo.url) {
-    analyzeURL(changeInfo.url, tabId);
+async function getApiBase() {
+  const stored = await chrome.storage.local.get("apiBase");
+  return normalizeApiBase(stored.apiBase) || DEFAULT_API_BASE;
+}
+
+function errorResult(url, message) {
+  return { url, state: "error", message, checkedAt: Date.now() };
+}
+
+// Returns {url, state, risk_score, summary, ...}. Never throws; fails open with state "error".
+async function checkUrl(url) {
+  if (!isCheckableUrl(url)) {
+    return { url, state: "skipped", message: "Only http/https URLs are checked.", checkedAt: Date.now() };
   }
-});
+  let result;
+  try {
+    const apiBase = await getApiBase();
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), FETCH_TIMEOUT_MS);
+    let resp;
+    try {
+      resp = await fetch(`${apiBase}/analyze`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url }),
+        signal: ctl.signal,
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+    if (!resp.ok) {
+      result = errorResult(url, `Could not check: API returned HTTP ${resp.status}.`);
+    } else {
+      const data = await resp.json();
+      const okShape =
+        data && typeof data === "object" &&
+        ["safe", "suspicious", "dangerous"].includes(data.verdict) &&
+        typeof data.safe === "boolean" &&
+        (data.verdict === "dangerous") === !data.safe;
+      if (!okShape) {
+        result = errorResult(url, "Could not check: unexpected API response.");
+      } else {
+        result = {
+          url,
+          state: data.verdict,
+          risk_score: typeof data.risk_score === "number" ? data.risk_score : null,
+          summary: typeof data.summary === "string" ? data.summary : "",
+          checkedAt: Date.now(),
+        };
+      }
+    }
+  } catch (e) {
+    result = errorResult(url, "Could not check: PhishGuard API is not reachable.");
+  }
+  try {
+    await chrome.storage.local.set({ lastVerdict: result });
+  } catch (e) {
+    /* storage failure must not break the check */
+  }
+  return result;
+}
+
+const BADGES = {
+  safe: ["OK", "#2e7d32"],
+  suspicious: ["!", "#f9a825"],
+  dangerous: ["X", "#c62828"],
+  error: ["?", "#757575"],
+};
+
+function setBadge(tabId, state) {
+  const b = BADGES[state];
+  if (!b || tabId == null || tabId < 0) return;
+  try {
+    chrome.action.setBadgeText({ tabId, text: b[0] });
+    chrome.action.setBadgeBackgroundColor({ tabId, color: b[1] });
+  } catch (e) {
+    /* tab may be gone */
+  }
+}
+
+// Messages from content.js: {action: "analyzeLink", link}. Replies with the result.
+function onMessage(message, sender, sendResponse) {
+  if (!message || message.action !== "analyzeLink" || typeof message.link !== "string") return false;
+  checkUrl(message.link).then(sendResponse);
+  return true; // keep the channel open for the async response
+}
+
+// Top-level navigations: check, show a badge, and send dangerous pages to the warning page.
+async function onCommitted(details) {
+  if (details.frameId !== 0 || !isCheckableUrl(details.url)) return;
+  const result = await checkUrl(details.url);
+  setBadge(details.tabId, result.state);
+  if (result.state === "dangerous") {
+    try {
+      await chrome.tabs.update(details.tabId, { url: chrome.runtime.getURL("blocked_page.html") });
+    } catch (e) {
+      /* tab closed */
+    }
+  }
+}
+
+chrome.runtime.onMessage.addListener(onMessage);
+chrome.webNavigation.onCommitted.addListener(onCommitted);
+
+if (typeof module !== "undefined") {
+  module.exports = { checkUrl, isCheckableUrl, normalizeApiBase, onMessage, onCommitted, DEFAULT_API_BASE };
+}

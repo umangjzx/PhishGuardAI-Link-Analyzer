@@ -1,17 +1,25 @@
 <!DOCTYPE html>
 <html lang="en">
   <head>
-    <title>Link Interceptor</title>
+    <meta charset="UTF-8" />
+    <title>PhishGuard</title>
     <style>
-      body {
-        font-family: Arial, sans-serif;
-        width: 200px;
-        text-align: center;
-      }
+      body { font-family: Arial, sans-serif; width: 300px; padding: 8px; }
+      #state { font-weight: bold; }
+      .safe { color: #2e7d32; } .suspicious { color: #b28704; } .dangerous { color: #c62828; } .error { color: #616161; }
+      #url { word-break: break-all; font-size: 12px; }
+      input { width: 100%; box-sizing: border-box; margin: 4px 0; }
     </style>
   </head>
   <body>
-    <h2>Link Interceptor</h2>
-    <p>Analyzes links to ensure safety.</p>
+    <h3>PhishGuard</h3>
+    <div id="state">No page checked yet.</div>
+    <div id="url"></div>
+    <p id="summary"></p>
+    <hr />
+    <label for="api">Local API URL</label>
+    <input id="api" type="text" placeholder="http://127.0.0.1:5000" />
+    <button id="save">Save</button> <span id="msg"></span>
+    <script src="popup.js"></script>
   </body>
 </html>
